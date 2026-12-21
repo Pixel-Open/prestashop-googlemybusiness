@@ -5,6 +5,7 @@ namespace Pixel\Module\GoogleMyBusiness\Command;
 use Configuration;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\ORMException;
+use Module;
 use Pixel\Module\GoogleMyBusiness\Entity\GooglePlace;
 use Pixel\Module\GoogleMyBusiness\Entity\GoogleReview;
 use Symfony\Component\Console\Command\Command;
@@ -38,29 +39,16 @@ class ImportPlace extends Command
     {
         global $kernel;
 
-        $apiUrl  = 'https://maps.googleapis.com/maps/api/place/details/json';
         $placeIds = Configuration::get('GOOGLE_MY_BUSINESS_PLACE_IDS');
         if (!$placeIds) {
             $output->write('No places to import' . "\n");
             return 0;
         }
-        $placeIds = preg_split('/\r\n|[\r\n]/', $placeIds);
+        $placeIds = array_filter(array_map('trim', preg_split('/\r\n|[\r\n]/', $placeIds)));
         $language = substr($input->getArgument('language'), 0, 2);
 
         foreach ($placeIds as $placeId) {
-            $params = [
-                'fields'       => 'name,international_phone_number,rating,opening_hours,user_ratings_total,reviews,price_level',
-                'reviews_sort' => 'newest',
-                'key'          => Configuration::get('GOOGLE_MY_BUSINESS_API_KEY'),
-                'placeid'      => $placeId,
-                'language'     => $language,
-            ];
-
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_URL, $apiUrl . '?' . http_build_query($params));
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-
-            $response = json_decode(curl_exec($ch), true);
+            $response = $this->fetchPlace($placeId, $language);
 
             if (($status = $response['status'] ?? 'CANNOT REACH API') !== 'OK') {
                 $output->write($placeId . ' - ' . $status . "\n");
@@ -80,7 +68,7 @@ class ImportPlace extends Command
             $googlePlace
                 ->setPlaceId($placeId)
                 ->setLanguage($language)
-                ->setName($result['name'])
+                ->setName($this->removeEmoji($result['name']))
                 ->setPhone($result['international_phone_number'] ?? null)
                 ->setOpeningHoursPeriods(json_encode($result['opening_hours']['periods'] ?? []))
                 ->setOpeningHoursWeekdayText(json_encode($result['opening_hours']['weekday_text'] ?? []))
@@ -95,10 +83,12 @@ class ImportPlace extends Command
             $repository = $entityManager->getRepository(GoogleReview::class);
 
             foreach (($result['reviews'] ?? []) as $review) {
+                // The same review is returned once per imported language
                 $exists = $repository->findOneBy(
                     [
-                        'placeId' => $placeId,
-                        'time'    => $review['time'],
+                        'placeId'  => $placeId,
+                        'time'     => $review['time'],
+                        'language' => $review['language'] ?? null,
                     ]
                 );
                 if ($exists) {
@@ -108,15 +98,15 @@ class ImportPlace extends Command
                 $googleReview = new GoogleReview();
                 $googleReview
                     ->setPlaceId($placeId)
-                    ->setAuthorName($review['author_name'])
+                    ->setAuthorName($this->removeEmoji($review['author_name']))
                     ->setAuthorUrl($review['author_url'] ?? '')
                     ->setLanguage($review['language'] ?? null)
                     ->setOriginalLanguage($review['original_language'] ?? null)
-                    ->setProfilePhotoUrl($review['profile_photo_url'])
+                    ->setProfilePhotoUrl($review['profile_photo_url'] ?? null)
                     ->setRating((int)$review['rating'])
-                    ->setComment($this->removeEmoji($review['text']))
+                    ->setComment($this->removeEmoji($review['text'] ?? ''))
                     ->setTime((int)$review['time'])
-                    ->setTranslated((bool)$review['translated'])
+                    ->setTranslated((bool)($review['translated'] ?? false))
                     ->setEnabled(1);
                 $entityManager->persist($googleReview);
             }
@@ -126,26 +116,59 @@ class ImportPlace extends Command
             $output->write($placeId . ' - OK' . "\n");
         }
 
+        $module = Module::getInstanceByName('pixel_googlemybusiness');
+        if ($module) {
+            $module->clearWidgetCache();
+        }
+
         $output->write('Import done!' . "\n");
 
         return 0;
     }
 
     /**
+     * Retrieve the place details from the Google Places API
+     *
+     * @param string $placeId
+     * @param string $language
+     *
+     * @return mixed[]|null
+     */
+    protected function fetchPlace(string $placeId, string $language): ?array
+    {
+        $params = [
+            'fields'       => 'name,international_phone_number,rating,opening_hours,user_ratings_total,reviews,price_level',
+            'reviews_sort' => 'newest',
+            'key'          => Configuration::get('GOOGLE_MY_BUSINESS_API_KEY'),
+            'placeid'      => $placeId,
+            'language'     => $language,
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, 'https://maps.googleapis.com/maps/api/place/details/json?' . http_build_query($params));
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+
+        $response = json_decode((string)curl_exec($ch), true);
+
+        return is_array($response) ? $response : null;
+    }
+
+    /**
+     * Remove emoji and every other 4-byte character: the tables are in utf8 (3 bytes) and reject them
+     *
      * @param string $text
      *
      * @return string
      */
     protected function removeEmoji(string $text)
     {
-        $symbols = "\x{1F100}-\x{1F1FF}"
-            . "\x{1F300}-\x{1F5FF}"
-            . "\x{1F600}-\x{1F64F}"
-            . "\x{1F680}-\x{1F6FF}"
-            . "\x{1F900}-\x{1F9FF}"
+        $symbols = "\x{10000}-\x{10FFFF}"
             . "\x{2600}-\x{26FF}"
-            . "\x{2700}-\x{27BF}";
+            . "\x{2700}-\x{27BF}"
+            . "\x{FE0F}\x{200D}";
 
-        return (string)preg_replace('/['. $symbols . ']+/u', '', $text);
+        return trim((string)preg_replace('/['. $symbols . ']+/u', '', $text));
     }
 }

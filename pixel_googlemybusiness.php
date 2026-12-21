@@ -22,7 +22,7 @@ class Pixel_googlemybusiness extends Module implements WidgetInterface
     public function __construct()
     {
         $this->name = 'pixel_googlemybusiness';
-        $this->version = '1.2.0';
+        $this->version = '1.2.1';
         $this->author = 'Pixel Open';
         $this->tab = 'front_office_features';
         $this->need_instance = 0;
@@ -78,7 +78,7 @@ class Pixel_googlemybusiness extends Module implements WidgetInterface
     public function renderWidget($hookName, array $configuration): string
     {
         $keys = [$this->name, $this->getLanguageIso($configuration), md5(serialize($configuration))];
-        $cacheId = join('_', $keys);
+        $cacheId = join('|', $keys);
 
         $template = $configuration['template'] ?? $this->templateFile;
 
@@ -87,6 +87,18 @@ class Pixel_googlemybusiness extends Module implements WidgetInterface
         }
 
         return $this->fetch($template, $cacheId);
+    }
+
+    /**
+     * Clear the widget cache, for every language and widget configuration
+     *
+     * @return void
+     */
+    public function clearWidgetCache(): void
+    {
+        Tools::enableCache();
+        Tools::clearCache($this->context->smarty, null, $this->name);
+        Tools::restoreCacheSettings();
     }
 
     /**

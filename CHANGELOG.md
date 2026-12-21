@@ -1,3 +1,10 @@
+## 1.2.1
+
+- Fix reviews not imported for a second language
+- Clear the widget cache after an import
+- Fix the import failing on emoji in a review, an author name or a place name
+- Add a timeout on Google API calls
+
 ## 1.2.0
 
 - Add `lang` widget param to display another language than the context one
